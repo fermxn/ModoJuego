@@ -341,18 +341,12 @@ class FloatingService : Service() {
         burbuja.scaleType = ImageView.ScaleType.CENTER_CROP
         burbuja.clipToOutline = true
 
-        val tam = dp(40)
+        val tam = dp(48)
         burbuja.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
                 outline.setOval(0, 0, view.width, view.height)
             }
         }
-
-        val aro = GradientDrawable()
-        aro.shape = GradientDrawable.OVAL
-        aro.setColor(Color.TRANSPARENT)
-        aro.setStroke(dp(2), Color.WHITE)
-        burbuja.foreground = aro
 
         pBurbuja = WindowManager.LayoutParams(tam, tam, tipo, banderas, PixelFormat.TRANSLUCENT)
         pBurbuja.gravity = Gravity.TOP or Gravity.START

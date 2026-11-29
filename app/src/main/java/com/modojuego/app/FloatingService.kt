@@ -57,8 +57,11 @@ class FloatingService : Service() {
     private lateinit var tileHud: Tile
     private lateinit var tileGuide: Tile
     private lateinit var tileMiraSet: Tile
+    private lateinit var tileDiseno: Tile
+    private lateinit var tileColorMira: Tile
     private lateinit var tileMacro: Tile
     private lateinit var tileBolitaCtrl: Tile
+    private lateinit var tileColorMacro: Tile
     private lateinit var tileTouch: Tile
     private lateinit var tilePerfil: Tile
     private lateinit var tilePing: Tile
@@ -578,10 +581,10 @@ class FloatingService : Service() {
         corriendo = true
         Thread {
             while (corriendo) {
-                val ram = Herramientas.porcentajeRam(this)
+                val ram = Herramientas.ramUso(this).first
                 val temp = tempBateria()
                 val tempTxt = if (temp > 0) String.format(Locale.US, "%.0f°C", temp) else "--°C"
-                val fps = if (Herramientas.listo()) Herramientas.fpsActual(this) else -1
+                val fps = if (Herramientas.listo()) Herramientas.fps(Herramientas.juego(this)) else -1
                 val fpsTxt = if (fps > 0) "$fps" else "--"
                 val pingTxt = if (ciclo % 3 == 0 && Herramientas.listo()) {
                     val p = medirPing()
@@ -871,13 +874,13 @@ class FloatingService : Service() {
             mostrarMira(!miraVisible)
             marcar(tileMiraSet, miraVisible, if (miraVisible) "ON" else "OFF")
         }
-        val tileDiseno = crearTile("DISEÑO", "#${mira.diseno + 1}") {
+        tileDiseno = crearTile("DISEÑO", "#${mira.diseno + 1}") {
             mira.diseno = (mira.diseno + 1) % 4
             prefs.edit().putInt("mira_diseno", mira.diseno).apply()
             mira.invalidate()
             marcar(tileDiseno, miraVisible, "#${mira.diseno + 1}")
         }
-        val tileColorMira = crearTile("COLOR", nombreColor()) {
+        tileColorMira = crearTile("COLOR", nombreColor()) {
             mira.colorIndice = (mira.colorIndice + 1) % MiraView.COLORES_NOMBRES.size
             prefs.edit().putInt("mira_color", mira.colorIndice).apply()
             mira.invalidate()
@@ -933,7 +936,7 @@ class FloatingService : Service() {
                 aplicarBloqueoMacro(!macroBloqueada)
             }
         }
-        val tileColorMacro = crearTile("COLOR", colorMacroActual().nombre) {
+        tileColorMacro = crearTile("COLOR", colorMacroActual().nombre) {
             val siguiente = (prefs.getInt("macro_color", 0) + 1) % coloresMacro.size
             prefs.edit().putInt("macro_color", siguiente).apply()
             aplicarEstiloBolitaMacro()
@@ -1003,7 +1006,7 @@ class FloatingService : Service() {
         tilePerfil = crearTile("PERFIL", nombrePerfil()) {
             val actual = Herramientas.juego(this)
             val sig = if (actual == Herramientas.FF_MAX) Herramientas.FF_NORMAL else Herramientas.FF_MAX
-            Herramientas.guardarJuego(this, sig)
+            Herramientas.elegirJuego(this, sig)
             marcar(tilePerfil, true, nombrePerfil())
             aviso("Perfil cambiado a ${nombrePerfil()}")
         }

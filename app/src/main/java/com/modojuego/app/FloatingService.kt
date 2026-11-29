@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -21,7 +22,9 @@ import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -36,7 +39,7 @@ class FloatingService : Service() {
     private data class ColorMacro(val nombre: String, val borde: Int, val relleno: Int)
 
     private lateinit var wm: WindowManager
-    private lateinit var burbuja: TextView
+    private lateinit var burbuja: ImageView
     private lateinit var panel: LinearLayout
     private lateinit var hud: TextView
     private lateinit var seccionMira: LinearLayout
@@ -138,11 +141,13 @@ class FloatingService : Service() {
             crearBolitaMacro()
             crearHud()
             crearPanel()
+            iniciarTelemetria()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        corriendo = false
         hudActivo = false
         try { if (panelAbierto) wm.removeView(panel) } catch (e: Throwable) { }
         try { if (miraVisible) wm.removeView(mira) } catch (e: Throwable) { }
@@ -317,18 +322,24 @@ class FloatingService : Service() {
     // ---------- Burbuja ----------
 
     private fun crearBurbuja() {
-        burbuja = TextView(this)
-        burbuja.text = "⚡"
-        burbuja.textSize = 22f
-        burbuja.setTextColor(Color.WHITE)
-        burbuja.gravity = Gravity.CENTER
-        val circulo = GradientDrawable()
-        circulo.shape = GradientDrawable.OVAL
-        circulo.setColor(Color.parseColor("#B85A5E65"))
-        circulo.setStroke(dp(2), Color.WHITE)
-        burbuja.background = circulo
+        burbuja = ImageView(this)
+        burbuja.setImageResource(R.mipmap.burbuja_fermxn)
+        burbuja.scaleType = ImageView.ScaleType.CENTER_CROP
+        burbuja.clipToOutline = true
 
-        val tam = dp(52)
+        val tam = dp(40)
+        burbuja.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setOval(0, 0, view.width, view.height)
+            }
+        }
+
+        val aro = GradientDrawable()
+        aro.shape = GradientDrawable.OVAL
+        aro.setColor(Color.TRANSPARENT)
+        aro.setStroke(dp(2), Color.WHITE)
+        burbuja.foreground = aro
+
         pBurbuja = WindowManager.LayoutParams(tam, tam, tipo, banderas, PixelFormat.TRANSLUCENT)
         pBurbuja.gravity = Gravity.TOP or Gravity.START
         pBurbuja.x = dp(8)
@@ -524,792 +535,513 @@ class FloatingService : Service() {
         fondoBolitaMacro.setColor(colorActual.relleno)
         fondoBolitaMacro.setStroke(dp(grosorDp), colorActual.borde)
         bolitaMacro.alpha = alphaPct / 100f
-
         if (macroVisible) {
             wm.updateViewLayout(bolitaMacro, pMacro)
         }
     }
 
-    // ---------- HUD (FPS | temperatura | ping) ----------
+    // ---------- HUD ----------
 
     private fun crearHud() {
         hud = TextView(this)
-        hud.text = "-- FPS | --°C | --ms"
-        hud.textSize = 13f
-        hud.setTextColor(verde)
-        hud.setPadding(dp(10), dp(6), dp(10), dp(6))
+        hud.text = "FPS -- | RAM --% | --°C"
+        hud.textSize = 11f
+        hud.typeface = Typeface.MONOSPACE
+        hud.setTextColor(Color.WHITE)
+        hud.setPadding(dp(10), dp(4), dp(10), dp(4))
         val g = GradientDrawable()
-        g.setColor(Color.parseColor("#CC3E4248"))
-        g.cornerRadius = dp(12).toFloat()
+        g.cornerRadius = dp(10).toFloat()
+        g.setColor(Color.parseColor("#B82B2E33"))
         g.setStroke(dp(1), bordeSuave)
         hud.background = g
+        hud.visibility = View.GONE
 
-        pHud = WindowManager.LayoutParams(
-            WRAP,
-            WRAP,
-            tipo,
-            banderas or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-            PixelFormat.TRANSLUCENT
-        )
+        val banderasHud = banderas or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        pHud = WindowManager.LayoutParams(WRAP, WRAP, tipo, banderasHud, PixelFormat.TRANSLUCENT)
         pHud.gravity = Gravity.TOP or Gravity.START
-        pHud.x = dp(8)
-        pHud.y = dp(28)
+        pHud.x = dp(64)
+        pHud.y = dp(12)
+        wm.addView(hud, pHud)
     }
 
-    private fun asegurarLoop() {
-        if (corriendo) return
+    private fun alternarHud() {
+        hudActivo = !hudActivo
+        hud.visibility = if (hudActivo) View.VISIBLE else View.GONE
+        marcar(tileHud, hudActivo, if (hudActivo) "ON" else "OFF")
+    }
+
+    // ---------- Telemetría ----------
+
+    private fun iniciarTelemetria() {
         corriendo = true
         Thread {
-            while (hudActivo || panelAbierto) {
-                val listo = Herramientas.listo()
-                val ram = Herramientas.ramUso(this).first
-                val fps = if (listo) Herramientas.fps(Herramientas.juego(this)) else -1
+            while (corriendo) {
+                val ram = Herramientas.porcentajeRam(this)
                 val temp = tempBateria()
+                val tempTxt = if (temp > 0) String.format(Locale.US, "%.0f°C", temp) else "--°C"
+                val fps = if (Herramientas.listo()) Herramientas.fpsActual(this) else -1
+                val fpsTxt = if (fps > 0) "$fps" else "--"
+                val pingTxt = if (ciclo % 3 == 0 && Herramientas.listo()) {
+                    val p = medirPing()
+                    if (p >= 0) ultimoPing = p
+                    if (ultimoPing >= 0) "${ultimoPing}ms" else "--"
+                } else if (ultimoPing >= 0) {
+                    "${ultimoPing}ms"
+                } else {
+                    "--"
+                }
                 ciclo++
-                if (listo && ciclo % 3 == 0) ultimoPing = medirPing()
-                val ping = ultimoPing
-                ui.post { pintarMonitor(fps, ram, temp, ping) }
-                Thread.sleep(1000)
+                ui.post {
+                    if (::chipFps.isInitialized) {
+                        chipFps.text = "FPS: $fpsTxt"
+                        chipRam.text = "RAM: $ram%"
+                        chipTemp.text = "TEMP: $tempTxt"
+                    }
+                    if (::tilePing.isInitialized) {
+                        tilePing.estado.text = pingTxt
+                    }
+                    if (hudActivo) {
+                        hud.text = "FPS $fpsTxt | RAM $ram% | $tempTxt | PING $pingTxt"
+                    }
+                }
+                try {
+                    Thread.sleep(1500)
+                } catch (_: InterruptedException) {
+                    break
+                }
             }
-            corriendo = false
         }.start()
     }
 
-    private fun pintarMonitor(fps: Int, ram: Int, temp: Float, ping: Int) {
-        val f = if (fps >= 0) "$fps" else "--"
-        val t = if (temp > 0) String.format(Locale.US, "%.1f", temp) else "--"
-        val p = if (ping >= 0) "$ping" else "--"
-        chipFps.text = "$f FPS"
-        chipRam.text = "RAM $ram%"
-        chipTemp.text = "${t}°C • ${p}ms"
-        hud.text = "$f FPS | ${t}°C | ${p}ms"
-        tileHealth.estado.text = "${t}°C"
-        tilePing.estado.text = "$p ms"
-    }
-
-    // ---------- Piezas de diseño estilo panel flotante ----------
-
-    private fun pildora(radio: Int): GradientDrawable {
-        val g = GradientDrawable()
-        g.setColor(grisCapsula)
-        g.cornerRadius = dp(radio).toFloat()
-        g.setStroke(dp(1), bordeSuave)
-        return g
-    }
-
-    private fun paramsFila(): LinearLayout.LayoutParams {
-        val lp = LinearLayout.LayoutParams(MATCH, WRAP)
-        lp.topMargin = dp(8)
-        return lp
-    }
-
-    private fun subtituloSeccion(texto: String): TextView {
-        val tv = TextView(this)
-        tv.text = texto.uppercase(Locale.US)
-        tv.textSize = 11f
-        tv.setTextColor(Color.parseColor("#D6DCE4"))
-        tv.setTypeface(tv.typeface, Typeface.BOLD)
-        tv.letterSpacing = 0.08f
-        val lp = LinearLayout.LayoutParams(MATCH, WRAP)
-        lp.topMargin = dp(10)
-        lp.bottomMargin = dp(2)
-        lp.marginStart = dp(4)
-        tv.layoutParams = lp
-        return tv
-    }
-
-    private fun indicadorCheck(activo: Boolean): TextView {
-        val v = TextView(this)
-        v.gravity = Gravity.CENTER
-        v.textSize = 13f
-        v.setTypeface(v.typeface, Typeface.BOLD)
-        val g = GradientDrawable()
-        g.shape = GradientDrawable.OVAL
-        if (activo) {
-            v.text = "✓"
-            v.setTextColor(Color.WHITE)
-            g.setColor(Color.parseColor("#8C929C"))
-            g.setStroke(dp(1), Color.WHITE)
-        } else {
-            v.text = ""
-            v.setTextColor(Color.TRANSPARENT)
-            g.setColor(Color.parseColor("#33383E44"))
-            g.setStroke(dp(1), bordeSuave)
-        }
-        v.background = g
-        v.layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
-        return v
-    }
-
-    private fun valorTexto(t: String): TextView {
-        val v = TextView(this)
-        v.text = t
-        v.textSize = 13f
-        v.setTextColor(Color.WHITE)
-        v.setTypeface(v.typeface, Typeface.BOLD)
-        return v
-    }
-
-    private fun fila(texto: String, derecha: View, alTocar: () -> Unit): LinearLayout {
-        val f = LinearLayout(this)
-        f.orientation = LinearLayout.HORIZONTAL
-        f.gravity = Gravity.CENTER_VERTICAL
-        f.setPadding(dp(16), dp(11), dp(14), dp(11))
-        f.background = pildora(22)
-        val t = TextView(this)
-        t.text = texto
-        t.setTextColor(Color.WHITE)
-        t.textSize = 14f
-        f.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
-        f.addView(derecha)
-        f.layoutParams = paramsFila()
-        f.setOnClickListener { alTocar() }
-        return f
-    }
-
-    private fun tarjetaSlider(
-        titulo: String,
-        valor: Int,
-        min: Int,
-        max: Int,
-        alCambiar: (Int) -> Unit
-    ): LinearLayout {
-        val c = LinearLayout(this)
-        c.orientation = LinearLayout.VERTICAL
-        c.setPadding(dp(16), dp(12), dp(16), dp(8))
-        c.background = pildora(20)
-
-        val arriba = LinearLayout(this)
-        arriba.orientation = LinearLayout.HORIZONTAL
-        val t = TextView(this)
-        t.text = titulo
-        t.setTextColor(Color.WHITE)
-        t.textSize = 14f
-        arriba.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val v = TextView(this)
-        v.text = "$valor"
-        v.setTextColor(Color.WHITE)
-        v.textSize = 14f
-        arriba.addView(v)
-        c.addView(arriba)
-
-        val barra = SeekBar(this)
-        barra.max = max - min
-        barra.progress = valor - min
-        barra.progressTintList = ColorStateList.valueOf(Color.WHITE)
-        barra.thumbTintList = ColorStateList.valueOf(Color.WHITE)
-        barra.progressBackgroundTintList =
-            ColorStateList.valueOf(Color.parseColor("#55FFFFFF"))
-        barra.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, progreso: Int, usuario: Boolean) {
-                val nuevo = min + progreso
-                v.text = "$nuevo"
-                alCambiar(nuevo)
-            }
-
-            override fun onStartTrackingTouch(s: SeekBar) {}
-            override fun onStopTrackingTouch(s: SeekBar) {}
-        })
-        c.addView(barra)
-        c.layoutParams = paramsFila()
-        return c
-    }
-
-    private fun botonCuadro(t: String, color: Int, alTocar: () -> Unit): TextView {
-        val v = TextView(this)
-        v.text = t
-        v.textSize = 13f
-        v.gravity = Gravity.CENTER
-        v.setTextColor(Color.WHITE)
-        v.setTypeface(v.typeface, Typeface.BOLD)
-        val g = GradientDrawable()
-        g.setColor(grisCapsula)
-        g.cornerRadius = dp(12).toFloat()
-        g.setStroke(dp(1), color)
-        v.background = g
-        v.setOnClickListener { alTocar() }
-        val lp = LinearLayout.LayoutParams(dp(32), dp(32))
-        lp.marginStart = dp(6)
-        v.layoutParams = lp
-        return v
-    }
-
-    private fun chip(t: String, colorTexto: Int): TextView {
-        val v = TextView(this)
-        v.text = t
-        v.textSize = 11f
-        v.gravity = Gravity.CENTER
-        v.setTextColor(colorTexto)
-        v.setTypeface(v.typeface, Typeface.BOLD)
-        v.setSingleLine(true)
-        v.setPadding(dp(6), dp(7), dp(6), dp(7))
-        val g = GradientDrawable()
-        g.setColor(grisCapsula)
-        g.cornerRadius = dp(14).toFloat()
-        g.setStroke(dp(1), bordeSuave)
-        v.background = g
-        return v
-    }
-
-    private fun botonModo(nombre: String, sub: String, alTocar: () -> Unit): LinearLayout {
-        val c = LinearLayout(this)
-        c.orientation = LinearLayout.VERTICAL
-        c.gravity = Gravity.CENTER
-        c.setPadding(dp(4), dp(8), dp(4), dp(8))
-        val a = TextView(this)
-        a.text = nombre
-        a.textSize = 10f
-        a.gravity = Gravity.CENTER
-        a.setSingleLine(true)
-        a.setTextColor(Color.WHITE)
-        a.setTypeface(a.typeface, Typeface.BOLD)
-        val b = TextView(this)
-        b.text = sub
-        b.textSize = 9f
-        b.gravity = Gravity.CENTER
-        b.setTextColor(Color.parseColor("#E0E4EA"))
-        c.addView(a)
-        c.addView(b)
-        c.setOnClickListener { alTocar() }
-        return c
-    }
-
-    private fun tile(icono: String, nombre: String, estado: String, alTocar: () -> Unit): Tile {
-        val c = LinearLayout(this)
-        c.orientation = LinearLayout.VERTICAL
-        c.gravity = Gravity.CENTER
-        c.setPadding(dp(4), dp(9), dp(4), dp(9))
-
-        val i = TextView(this)
-        i.text = icono
-        i.textSize = 17f
-        i.gravity = Gravity.CENTER
-
-        val n = TextView(this)
-        n.text = nombre
-        n.textSize = 10f
-        n.gravity = Gravity.CENTER
-        n.setSingleLine(true)
-        n.setTextColor(Color.WHITE)
-        n.setTypeface(n.typeface, Typeface.BOLD)
-
-        val e = TextView(this)
-        e.text = estado
-        e.textSize = 9f
-        e.gravity = Gravity.CENTER
-        e.setSingleLine(true)
-
-        c.addView(i)
-        c.addView(n)
-        c.addView(e)
-        c.setOnClickListener { alTocar() }
-
-        val t = Tile(c, e)
-        marcar(t, false, estado)
-        return t
-    }
-
-    private fun marcar(t: Tile, activo: Boolean, texto: String) {
-        t.estado.text = texto
-        t.estado.setTextColor(if (activo) Color.WHITE else Color.parseColor("#D8DEE6"))
-        val g = GradientDrawable()
-        g.cornerRadius = dp(16).toFloat()
-        if (activo) {
-            g.setColor(Color.parseColor("#88828A96"))
-            g.setStroke(dp(2), Color.WHITE)
-        } else {
-            g.setColor(fondoTile)
-            g.setStroke(dp(1), bordeSuave)
-        }
-        t.vista.background = g
-    }
-
-    private fun filaTiles(vararg ts: Tile): LinearLayout {
-        val f = LinearLayout(this)
-        f.orientation = LinearLayout.HORIZONTAL
-        for (k in ts.indices) {
-            val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
-            lp.marginEnd = if (k == ts.size - 1) 0 else dp(6)
-            f.addView(ts[k].vista, lp)
-        }
-        f.layoutParams = paramsFila()
-        return f
-    }
-
-    private fun seleccionarPestana(indice: Int) {
-        pestanaActiva = indice
-        tabModosHud.visibility = if (indice == 0) View.VISIBLE else View.GONE
-        tabMira.visibility = if (indice == 1) View.VISIBLE else View.GONE
-        tabMacro.visibility = if (indice == 2) View.VISIBLE else View.GONE
-        tabOptimizar.visibility = if (indice == 3) View.VISIBLE else View.GONE
-        tabRapido.visibility = if (indice == 4) View.VISIBLE else View.GONE
-
-        for (i in iconosPestanas.indices) {
-            val tv = iconosPestanas[i]
-            val activo = i == indice
-            val g = GradientDrawable()
-            g.shape = GradientDrawable.OVAL
-            if (activo) {
-                g.setColor(Color.parseColor("#8E95A0"))
-                g.setStroke(dp(1), Color.WHITE)
-                tv.alpha = 1f
-            } else {
-                g.setColor(Color.TRANSPARENT)
-                tv.alpha = 0.75f
-            }
-            tv.background = g
-        }
-    }
-
-    private fun habilitarArrastrePanel(handle: View) {
-        handle.setOnTouchListener(object : View.OnTouchListener {
-            var x0 = 0
-            var y0 = 0
-            var tx = 0f
-            var ty = 0f
-            var arrastrando = false
-
-            override fun onTouch(v: View, e: MotionEvent): Boolean {
-                when (e.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        x0 = pPanel.x
-                        y0 = pPanel.y
-                        tx = e.rawX
-                        ty = e.rawY
-                        arrastrando = false
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = (e.rawX - tx).toInt()
-                        val dy = (e.rawY - ty).toInt()
-                        if (!arrastrando && (Math.abs(dx) > dp(4) || Math.abs(dy) > dp(4))) {
-                            arrastrando = true
-                        }
-                        if (arrastrando) {
-                            pPanel.x = x0 + dx
-                            pPanel.y = y0 + dy
-                            wm.updateViewLayout(panel, pPanel)
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (arrastrando) {
-                            prefs.edit()
-                                .putInt("panel_x", pPanel.x)
-                                .putInt("panel_y", pPanel.y)
-                                .apply()
-                        }
-                        return true
-                    }
-                }
-                return false
-            }
-        })
-    }
-
-    private fun centrarPanel() {
-        pPanel.x = dp(68)
-        pPanel.y = dp(40)
-        prefs.edit()
-            .putInt("panel_x", pPanel.x)
-            .putInt("panel_y", pPanel.y)
-            .apply()
-        if (panelAbierto) {
-            wm.updateViewLayout(panel, pPanel)
-        }
-        aviso("Panel centrado")
-    }
-
-    // ---------- Panel (diseño estilo captura + movimiento libre) ----------
-
-    private fun crearPanel() {
-        val dnd = Herramientas.opciones.first { it.id == "dnd" }
-
-        val barraLateral = LinearLayout(this)
-        barraLateral.orientation = LinearLayout.VERTICAL
-        barraLateral.gravity = Gravity.CENTER_HORIZONTAL
-        barraLateral.setPadding(dp(6), dp(12), dp(6), dp(12))
-        val fondoRail = GradientDrawable()
-        fondoRail.setColor(grisRail)
-        fondoRail.cornerRadius = dp(24).toFloat()
-        barraLateral.background = fondoRail
-        habilitarArrastrePanel(barraLateral)
-
-        val defsPestana = listOf(
-            "👁" to 0,
-            "🎯" to 1,
-            "🔵" to 2,
-            "🛠" to 3,
-            "⚙" to 4
-        )
-        for ((emoji, idx) in defsPestana) {
-            val btn = TextView(this)
-            btn.text = emoji
-            btn.textSize = 18f
-            btn.gravity = Gravity.CENTER
-            btn.setTextColor(Color.WHITE)
-            val lp = LinearLayout.LayoutParams(dp(42), dp(42))
-            lp.bottomMargin = dp(10)
-            btn.layoutParams = lp
-            btn.setOnClickListener { seleccionarPestana(idx) }
-            iconosPestanas.add(btn)
-            barraLateral.addView(btn)
-        }
-
-        val cab = LinearLayout(this)
-        cab.orientation = LinearLayout.HORIZONTAL
-        cab.gravity = Gravity.CENTER_VERTICAL
-        cab.setPadding(dp(4), dp(2), dp(2), dp(6))
-        habilitarArrastrePanel(cab)
-
-        val titulo = TextView(this)
-        titulo.text = "☰ FERMXN PANEL"
-        titulo.textSize = 14f
-        titulo.setTextColor(Color.WHITE)
-        titulo.setTypeface(titulo.typeface, Typeface.BOLD)
-        cab.addView(titulo, LinearLayout.LayoutParams(0, WRAP, 1f))
-        cab.addView(botonCuadro("⌖", Color.WHITE) { centrarPanel() })
-        cab.addView(botonCuadro("▼", Color.WHITE) { cerrarPanel() })
-        cab.addView(botonCuadro("X", rojo) { stopSelf() })
-
-        chipFps = chip("-- FPS", verde)
-        chipRam = chip("RAM --%", Color.WHITE)
-        chipTemp = chip("--°C • --ms", Color.WHITE)
-        val filaChips = LinearLayout(this)
-        filaChips.orientation = LinearLayout.HORIZONTAL
-        val lp1 = LinearLayout.LayoutParams(0, WRAP, 1f)
-        lp1.marginEnd = dp(4)
-        val lp2 = LinearLayout.LayoutParams(0, WRAP, 1f)
-        lp2.marginEnd = dp(4)
-        val lp3 = LinearLayout.LayoutParams(0, WRAP, 1.3f)
-        filaChips.addView(chipFps, lp1)
-        filaChips.addView(chipRam, lp2)
-        filaChips.addView(chipTemp, lp3)
-        filaChips.layoutParams = paramsFila()
-
-        val hzTxt = String.format(Locale.US, "%.0fHz", hzMaximo())
-        val subs = listOf("60Hz", "Auto", hzTxt, "$hzTxt+")
-        val filaModos = LinearLayout(this)
-        filaModos.orientation = LinearLayout.HORIZONTAL
-        for (k in nombresModo.indices) {
-            val b = botonModo(nombresModo[k], subs[k]) { aplicarModo(k) }
-            botonesModo.add(b)
-            val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
-            lp.marginEnd = if (k == nombresModo.size - 1) 0 else dp(4)
-            filaModos.addView(b, lp)
-        }
-        filaModos.layoutParams = paramsFila()
-        pintarModos(prefs.getInt("modo", 1).coerceIn(0, 3))
-
-        val tBoost = tile("🚀", "BOOST", "CLEAN") {
-            segundoPlano {
-                Herramientas.limpiarRam()
-                aviso("RAM limpiada ✔")
-            }
-        }
-        val tCache = tile("🗑", "CACHE", "CLEAN") {
-            segundoPlano {
-                Herramientas.borrarCache()
-                aviso("Caché borrada ✔")
-            }
-        }
-        tileDnd = tile("🔕", "DND", "OFF") {
-            segundoPlano {
-                val nuevo = !Herramientas.activa(this, dnd.id)
-                Herramientas.poner(this, dnd, nuevo)
-                ui.post { marcar(tileDnd, nuevo, if (nuevo) "ON" else "OFF") }
-            }
-        }
-        val dndOn = Herramientas.activa(this, dnd.id)
-        marcar(tileDnd, dndOn, if (dndOn) "ON" else "OFF")
-
-        tileHud = tile("📊", "FPS HUD", "OFF") {
-            if (!Herramientas.listo()) {
-                aviso("Conectá Shizuku primero")
-            } else {
-                hudActivo = !hudActivo
-                if (hudActivo) wm.addView(hud, pHud) else wm.removeView(hud)
-                marcar(tileHud, hudActivo, if (hudActivo) "ON" else "OFF")
-                asegurarLoop()
-            }
-        }
-        val tShot = tile("📸", "SHOT", "SNAP") {
-            segundoPlano {
-                ui.post { cerrarPanel() }
-                Thread.sleep(800)
-                Herramientas.sh("input keyevent 120")
-                aviso("Captura tomada 📸")
-            }
-        }
-        val tMusic = tile("🎵", "MUSIC", "PLAY/PAUSE") {
-            segundoPlano {
-                Herramientas.sh("input keyevent 85")
-                aviso("Música ⏯")
-            }
-        }
-
-        tileGuide = tile("🎯", "GUIDE", "OFF") {
-            mostrarMira(!miraVisible)
-            marcar(tileGuide, miraVisible, if (miraVisible) "ON" else "OFF")
-        }
-        tileMiraSet = tile("⚙", "MIRA", "SET") {
-            val ver = seccionMira.visibility != View.VISIBLE
-            seccionMira.visibility = if (ver) View.VISIBLE else View.GONE
-            marcar(tileMiraSet, ver, if (ver) "OPEN" else "SET")
-        }
-        tileMacro = tile("🔵", "MACRO", "OFF") {
-            macroActiva = !macroActiva
-            if (macroActiva) {
-                mostrarBolitaMacro(true)
-                seccionMacro.visibility = View.VISIBLE
-                marcar(tileMacro, true, "ON")
-            } else {
-                mostrarBolitaMacro(false)
-                seccionMacro.visibility = View.GONE
-                marcar(tileMacro, false, "OFF")
-            }
-            actualizarBotonIndependienteBolita()
-        }
-        tileBolitaCtrl = tile("🔒", "BOLITA", "OFF") {
-            if (!macroActiva) {
-                aviso("Activá MACRO primero")
-                return@tile
-            }
-            when {
-                !macroVisible -> {
-                    mostrarBolitaMacro(true)
-                    aplicarBloqueoMacro(true)
-                    aviso("Bolita visible (toque detrás activo)")
-                }
-                macroBloqueada -> {
-                    aplicarBloqueoMacro(false)
-                    aviso("Modo mover bolita activo")
-                }
-                else -> {
-                    aplicarBloqueoMacro(true)
-                    mostrarBolitaMacro(false)
-                    aviso("Bolita oculta")
-                }
-            }
-            actualizarBotonIndependienteBolita()
-        }
-        actualizarBotonIndependienteBolita()
-
-        tileTouch = tile("👆", "TOUCH", "OFF") {
-            segundoPlano {
-                val nuevo = !Herramientas.activa(this, opTouch.id)
-                Herramientas.poner(this, opTouch, nuevo)
-                ui.post { marcar(tileTouch, nuevo, if (nuevo) "ON" else "OFF") }
-            }
-        }
-        val touchOn = Herramientas.activa(this, opTouch.id)
-        marcar(tileTouch, touchOn, if (touchOn) "ON" else "OFF")
-
-        tilePerfil = tile("🎮", "PROFILE", "MAX") {
-            val nuevo = if (Herramientas.juego(this) == Herramientas.FF_MAX) {
-                Herramientas.FF_NORMAL
-            } else {
-                Herramientas.FF_MAX
-            }
-            Herramientas.elegirJuego(this, nuevo)
-            marcar(tilePerfil, true, nombrePerfil())
-            aviso("Juego: " + (if (nuevo == Herramientas.FF_MAX) "Free Fire MAX" else "Free Fire"))
-        }
-        marcar(tilePerfil, true, nombrePerfil())
-
-        tilePing = tile("📶", "PING", "-- ms") {
-            segundoPlano {
-                val p = medirPing()
-                ui.post { tilePing.estado.text = if (p >= 0) "$p ms" else "-- ms" }
-            }
-        }
-        tileHealth = tile("🔋", "HEALTH", "--°C") { resumenBateria() }
-
-        tileStretch = tile("↔", "STRETCH", "OFF") {
-            aplicarEstirado(!pantallaEstirada)
-        }
-        marcar(tileStretch, pantallaEstirada, if (pantallaEstirada) "ON" else "OFF")
-
-        seccionMira = LinearLayout(this)
-        seccionMira.orientation = LinearLayout.VERTICAL
-        seccionMira.visibility = View.VISIBLE
-
-        val vDiseno = valorTexto(MiraView.NOMBRES[mira.diseno] + "  ⌄")
-        seccionMira.addView(fila("Diseño", vDiseno) {
-            val n = (mira.diseno + 1) % MiraView.NOMBRES.size
-            mira.diseno = n
-            prefs.edit().putInt("mira_diseno", n).apply()
-            vDiseno.text = MiraView.NOMBRES[n] + "  ⌄"
-        })
-        val vColor = valorTexto(nombreColor() + "  ⌄")
-        seccionMira.addView(fila("Color", vColor) {
-            val n = (mira.colorIndice + 1) % MiraView.COLORES.size
-            mira.colorIndice = n
-            prefs.edit().putInt("mira_color", n).apply()
-            vColor.text = nombreColor() + "  ⌄"
-        })
-        val tamActual = prefs.getInt("mira_tam", 80).coerceIn(24, 1000)
-        seccionMira.addView(tarjetaSlider("Tamaño de la mira", tamActual, 24, 1000) { v ->
-            prefs.edit().putInt("mira_tam", v).apply()
-            aplicarTamanoMira()
-        })
-
-        seccionMacro = LinearLayout(this)
-        seccionMacro.orientation = LinearLayout.VERTICAL
-        seccionMacro.visibility = View.GONE
-
-        val vBloqueo = valorTexto(if (macroBloqueada) "TOQUE DETRÁS 🔒" else "MOVER BOLITA 🔓")
-        seccionMacro.addView(fila("Toque y posición", vBloqueo) {
-            val nuevoBloqueo = !macroBloqueada
-            aplicarBloqueoMacro(nuevoBloqueo)
-            vBloqueo.text = if (nuevoBloqueo) "TOQUE DETRÁS 🔒" else "MOVER BOLITA 🔓"
-        })
-
-        val vColorMacro = valorTexto(colorMacroActual().nombre + "  ⌄")
-        seccionMacro.addView(fila("Color de bolita", vColorMacro) {
-            val siguiente = (prefs.getInt("macro_color", 0) + 1) % coloresMacro.size
-            prefs.edit().putInt("macro_color", siguiente).apply()
-            vColorMacro.text = coloresMacro[siguiente].nombre + "  ⌄"
-            aplicarEstiloBolitaMacro()
-        })
-
-        val tamMacroActual = prefs.getInt("macro_tam", 72).coerceIn(24, 1000)
-        seccionMacro.addView(tarjetaSlider("Tamaño de bolita", tamMacroActual, 24, 1000) { v ->
-            prefs.edit().putInt("macro_tam", v).apply()
-            aplicarEstiloBolitaMacro()
-        })
-
-        val grosorMacroActual = prefs.getInt("macro_grosor", 3).coerceIn(1, 20)
-        seccionMacro.addView(tarjetaSlider("Grosor de bolita", grosorMacroActual, 1, 20) { v ->
-            prefs.edit().putInt("macro_grosor", v).apply()
-            aplicarEstiloBolitaMacro()
-        })
-
-        val alphaMacroActual = prefs.getInt("macro_alpha", 70).coerceIn(10, 100)
-        seccionMacro.addView(tarjetaSlider("Transparencia bolita (%)", alphaMacroActual, 10, 100) { v ->
-            prefs.edit().putInt("macro_alpha", v).apply()
-            aplicarEstiloBolitaMacro()
-        })
-
-        tabModosHud = LinearLayout(this)
-        tabModosHud.orientation = LinearLayout.VERTICAL
-        tabModosHud.addView(subtituloSeccion("Rendimiento"))
-        tabModosHud.addView(filaChips)
-        tabModosHud.addView(filaModos)
-        tabModosHud.addView(subtituloSeccion("Pantalla"))
-        val checkHud = indicadorCheck(hudActivo)
-        tabModosHud.addView(fila("FPS HUD", checkHud) {
-            if (!Herramientas.listo()) {
-                aviso("Conectá Shizuku primero")
-            } else {
-                hudActivo = !hudActivo
-                if (hudActivo) wm.addView(hud, pHud) else wm.removeView(hud)
-                marcar(tileHud, hudActivo, if (hudActivo) "ON" else "OFF")
-                val nuevoCheck = indicadorCheck(hudActivo)
-                checkHud.text = nuevoCheck.text
-                checkHud.setTextColor(nuevoCheck.currentTextColor)
-                checkHud.background = nuevoCheck.background
-                asegurarLoop()
-            }
-        })
-
-        tabMira = LinearLayout(this)
-        tabMira.orientation = LinearLayout.VERTICAL
-        tabMira.addView(subtituloSeccion("Mira"))
-        tabMira.addView(filaTiles(tileGuide, tileMiraSet))
-        tabMira.addView(seccionMira, paramsFila())
-
-        tabMacro = LinearLayout(this)
-        tabMacro.orientation = LinearLayout.VERTICAL
-        tabMacro.addView(subtituloSeccion("Bolita Macro"))
-        tabMacro.addView(filaTiles(tileMacro, tileBolitaCtrl))
-        tabMacro.addView(seccionMacro, paramsFila())
-
-        tabOptimizar = LinearLayout(this)
-        tabOptimizar.orientation = LinearLayout.VERTICAL
-        tabOptimizar.addView(subtituloSeccion("Sistema"))
-        tabOptimizar.addView(filaTiles(tBoost, tCache, tileDnd))
-        tabOptimizar.addView(subtituloSeccion("Juego y Red"))
-        tabOptimizar.addView(filaTiles(tileTouch, tilePerfil, tilePing, tileHealth, tileStretch))
-
-        tabRapido = LinearLayout(this)
-        tabRapido.orientation = LinearLayout.VERTICAL
-        tabRapido.addView(subtituloSeccion("Acciones rápidas"))
-        tabRapido.addView(filaTiles(tShot, tMusic))
-        tabRapido.addView(fila("Centrar panel", valorTexto("⌖")) { centrarPanel() })
-        tabRapido.addView(fila("Minimizar panel", valorTexto("▼")) { cerrarPanel() })
-        tabRapido.addView(fila("Cerrar servicio", valorTexto("X")) { stopSelf() })
-
-        val contenido = LinearLayout(this)
-        contenido.orientation = LinearLayout.VERTICAL
-        contenido.addView(tabModosHud)
-        contenido.addView(tabMira)
-        contenido.addView(tabMacro)
-        contenido.addView(tabOptimizar)
-        contenido.addView(tabRapido)
-
-        val scroll = ScrollView(this)
-        scroll.addView(contenido)
-
-        val areaPrincipal = LinearLayout(this)
-        areaPrincipal.orientation = LinearLayout.VERTICAL
-        areaPrincipal.setPadding(dp(10), dp(4), dp(4), dp(4))
-        areaPrincipal.addView(cab, LinearLayout.LayoutParams(MATCH, WRAP))
-        areaPrincipal.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
-
-        val raiz = LinearLayout(this)
-        raiz.orientation = LinearLayout.HORIZONTAL
-        raiz.setPadding(dp(8), dp(8), dp(8), dp(8))
-        val fondoPanel = GradientDrawable()
-        fondoPanel.setColor(grisPanel)
-        fondoPanel.cornerRadius = dp(26).toFloat()
-        fondoPanel.setStroke(dp(1), bordeSuave)
-        raiz.background = fondoPanel
-        raiz.addView(barraLateral, LinearLayout.LayoutParams(WRAP, MATCH))
-        raiz.addView(areaPrincipal, LinearLayout.LayoutParams(0, MATCH, 1f))
-        panel = raiz
-
-        seleccionarPestana(0)
-
-        pPanel = WindowManager.LayoutParams(
-            dp(360),
-            dp(300),
-            tipo,
-            banderas,
-            PixelFormat.TRANSLUCENT
-        )
-        pPanel.gravity = Gravity.TOP or Gravity.START
-    }
+    // ---------- Panel y pestañas ----------
 
     private fun alternarPanel() {
         if (panelAbierto) cerrarPanel() else abrirPanel()
     }
 
-    private fun cerrarPanel() {
-        if (!panelAbierto) return
-        try { wm.removeView(panel) } catch (e: Throwable) { }
-        panelAbierto = false
+    private fun abrirPanel() {
+        if (panelAbierto) return
+        panelAbierto = true
+        wm.addView(panel, pPanel)
     }
 
-    private fun abrirPanel() {
+    private fun cerrarPanel() {
+        if (!panelAbierto) return
+        panelAbierto = false
+        try {
+            wm.removeView(panel)
+        } catch (e: Throwable) { }
+    }
+
+    private fun seleccionarPestana(idx: Int) {
+        pestanaActiva = idx
+        tabModosHud.visibility = if (idx == 0) View.VISIBLE else View.GONE
+        tabMira.visibility = if (idx == 1) View.VISIBLE else View.GONE
+        tabMacro.visibility = if (idx == 2) View.VISIBLE else View.GONE
+        tabOptimizar.visibility = if (idx == 3) View.VISIBLE else View.GONE
+        tabRapido.visibility = if (idx == 4) View.VISIBLE else View.GONE
+
+        for (i in iconosPestanas.indices) {
+            val tv = iconosPestanas[i]
+            val activo = (i == idx)
+            tv.setTextColor(if (activo) Color.WHITE else Color.parseColor("#C5CCD4"))
+            tv.background = if (activo) {
+                val g = GradientDrawable()
+                g.cornerRadius = dp(12).toFloat()
+                g.setColor(Color.parseColor("#668A929E"))
+                g
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun marcar(tile: Tile, activo: Boolean, textoEstado: String? = null) {
+        val g = GradientDrawable()
+        g.cornerRadius = dp(14).toFloat()
+        g.setColor(if (activo) Color.parseColor("#66384B59") else fondoTile)
+        g.setStroke(dp(1), if (activo) cian else bordeSuave)
+        tile.vista.background = g
+        if (textoEstado != null) {
+            tile.estado.text = textoEstado
+            tile.estado.setTextColor(if (activo) verde else Color.parseColor("#D0D6DE"))
+        }
+    }
+
+    private fun crearTile(titulo: String, subtituloInicial: String, onClick: () -> Unit): Tile {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.gravity = Gravity.CENTER
+        box.setPadding(dp(8), dp(10), dp(8), dp(10))
+        val lp = LinearLayout.LayoutParams(0, WRAP, 1f)
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4))
+        box.layoutParams = lp
+
+        val g = GradientDrawable()
+        g.cornerRadius = dp(14).toFloat()
+        g.setColor(fondoTile)
+        g.setStroke(dp(1), bordeSuave)
+        box.background = g
+
+        val tvTitulo = TextView(this)
+        tvTitulo.text = titulo
+        tvTitulo.textSize = 11f
+        tvTitulo.typeface = Typeface.DEFAULT_BOLD
+        tvTitulo.setTextColor(Color.WHITE)
+        tvTitulo.gravity = Gravity.CENTER
+
+        val tvEstado = TextView(this)
+        tvEstado.text = subtituloInicial
+        tvEstado.textSize = 10f
+        tvEstado.setTextColor(Color.parseColor("#D0D6DE"))
+        tvEstado.gravity = Gravity.CENTER
+
+        box.addView(tvTitulo)
+        box.addView(tvEstado)
+        box.setOnClickListener { onClick() }
+        return Tile(box, tvEstado)
+    }
+
+    private fun crearFilaTiles(vararg tiles: Tile): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+        for (t in tiles) row.addView(t.vista)
+        return row
+    }
+
+    private fun crearPanel() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(dm)
+        wm.defaultDisplay.getMetrics(dm)
 
-        pPanel.width = minOf(dp(560), (dm.widthPixels * 0.92).toInt())
-        pPanel.height = minOf(dp(330), (dm.heightPixels * 0.84).toInt())
-        pPanel.x = prefs.getInt("panel_x", dp(68))
-        pPanel.y = prefs.getInt("panel_y", dp(40))
+        panel = LinearLayout(this)
+        panel.orientation = LinearLayout.VERTICAL
+        panel.setPadding(dp(12), dp(12), dp(12), dp(12))
+        val fondo = GradientDrawable()
+        fondo.cornerRadius = dp(20).toFloat()
+        fondo.setColor(grisPanel)
+        fondo.setStroke(dp(1), bordeSuave)
+        panel.background = fondo
 
-        wm.addView(panel, pPanel)
-        panelAbierto = true
-        asegurarLoop()
+        // Barra superior con chips de telemetría y botón cerrar
+        val topBar = LinearLayout(this)
+        topBar.orientation = LinearLayout.HORIZONTAL
+        topBar.gravity = Gravity.CENTER_VERTICAL
+        topBar.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
 
-        ui.post {
-            try {
-                wm.removeView(burbuja)
-                wm.addView(burbuja, pBurbuja)
-            } catch (e: Throwable) { }
+        fun hacerChip(): TextView {
+            val c = TextView(this)
+            c.textSize = 10f
+            c.typeface = Typeface.MONOSPACE
+            c.setTextColor(Color.WHITE)
+            c.setPadding(dp(8), dp(4), dp(8), dp(4))
+            val cg = GradientDrawable()
+            cg.cornerRadius = dp(10).toFloat()
+            cg.setColor(grisCapsula)
+            cg.setStroke(dp(1), bordeSuave)
+            c.background = cg
+            val clp = LinearLayout.LayoutParams(WRAP, WRAP)
+            clp.setMargins(0, 0, dp(6), 0)
+            c.layoutParams = clp
+            return c
         }
+
+        chipFps = hacerChip().apply { text = "FPS: --" }
+        chipRam = hacerChip().apply { text = "RAM: --%" }
+        chipTemp = hacerChip().apply { text = "TEMP: --°C" }
+
+        val btnCerrar = TextView(this)
+        btnCerrar.text = "✕"
+        btnCerrar.textSize = 14f
+        btnCerrar.setTextColor(Color.WHITE)
+        btnCerrar.gravity = Gravity.CENTER
+        val closeLp = LinearLayout.LayoutParams(dp(28), dp(28))
+        btnCerrar.layoutParams = closeLp
+        btnCerrar.setOnClickListener { cerrarPanel() }
+
+        val espaciador = View(this)
+        espaciador.layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+
+        topBar.addView(chipFps)
+        topBar.addView(chipRam)
+        topBar.addView(chipTemp)
+        topBar.addView(espaciador)
+        topBar.addView(btnCerrar)
+        panel.addView(topBar)
+
+        // Barra de pestañas
+        val barraTabs = LinearLayout(this)
+        barraTabs.orientation = LinearLayout.HORIZONTAL
+        barraTabs.setPadding(dp(4), dp(4), dp(4), dp(4))
+        val tabLp = LinearLayout.LayoutParams(MATCH, WRAP)
+        tabLp.setMargins(0, dp(8), 0, dp(8))
+        barraTabs.layoutParams = tabLp
+        val railBg = GradientDrawable()
+        railBg.cornerRadius = dp(14).toFloat()
+        railBg.setColor(grisRail)
+        barraTabs.background = railBg
+
+        val titulosTabs = listOf("MODOS", "MIRA", "MACRO", "OPT", "RÁPIDO")
+        iconosPestanas.clear()
+        for (i in titulosTabs.indices) {
+            val tv = TextView(this)
+            tv.text = titulosTabs[i]
+            tv.textSize = 10f
+            tv.typeface = Typeface.DEFAULT_BOLD
+            tv.gravity = Gravity.CENTER
+            tv.setPadding(dp(4), dp(7), dp(4), dp(7))
+            tv.layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+            tv.setOnClickListener { seleccionarPestana(i) }
+            iconosPestanas.add(tv)
+            barraTabs.addView(tv)
+        }
+        panel.addView(barraTabs)
+
+        // Contenedor desplazable para pestañas
+        val scroll = ScrollView(this)
+        val scrollLp = LinearLayout.LayoutParams(MATCH, dp(260))
+        scroll.layoutParams = scrollLp
+
+        val contenedor = LinearLayout(this)
+        contenedor.orientation = LinearLayout.VERTICAL
+        contenedor.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+
+        // --- Pestaña 0: MODOS & HUD ---
+        tabModosHud = LinearLayout(this)
+        tabModosHud.orientation = LinearLayout.VERTICAL
+        tabModosHud.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+
+        val lblModos = TextView(this)
+        lblModos.text = "FRECUENCIA Y RENDIMIENTO"
+        lblModos.textSize = 10f
+        lblModos.typeface = Typeface.DEFAULT_BOLD
+        lblModos.setTextColor(Color.parseColor("#E2E6EC"))
+        lblModos.setPadding(dp(4), 0, 0, dp(4))
+        tabModosHud.addView(lblModos)
+
+        botonesModo.clear()
+        val modoGuardado = prefs.getInt("modo", 1).coerceIn(0, 3)
+        for (rowIdx in 0..1) {
+            val fila = LinearLayout(this)
+            fila.orientation = LinearLayout.HORIZONTAL
+            fila.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+            for (colIdx in 0..1) {
+                val mIdx = rowIdx * 2 + colIdx
+                val card = LinearLayout(this)
+                card.orientation = LinearLayout.VERTICAL
+                card.gravity = Gravity.CENTER
+                card.setPadding(dp(6), dp(10), dp(6), dp(10))
+                val clp = LinearLayout.LayoutParams(0, WRAP, 1f)
+                clp.setMargins(dp(4), dp(4), dp(4), dp(4))
+                card.layoutParams = clp
+
+                val tvNombre = TextView(this)
+                tvNombre.text = nombresModo[mIdx]
+                tvNombre.textSize = 11f
+                tvNombre.typeface = Typeface.DEFAULT_BOLD
+                tvNombre.setTextColor(Color.WHITE)
+                tvNombre.gravity = Gravity.CENTER
+
+                card.addView(tvNombre)
+                card.setOnClickListener { aplicarModo(mIdx) }
+                botonesModo.add(card)
+                fila.addView(card)
+            }
+            tabModosHud.addView(fila)
+        }
+        pintarModos(modoGuardado)
+
+        tileHud = crearTile("HUD", if (hudActivo) "ON" else "OFF") { alternarHud() }
+        tileStretch = crearTile("STRETCH", if (pantallaEstirada) "ON" else "OFF") {
+            aplicarEstirado(!pantallaEstirada)
+        }
+        tabModosHud.addView(crearFilaTiles(tileHud, tileStretch))
+        contenedor.addView(tabModosHud)
+
+        // --- Pestaña 1: MIRA ---
+        tabMira = LinearLayout(this)
+        tabMira.orientation = LinearLayout.VERTICAL
+        tabMira.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+        seccionMira = tabMira
+
+        tileMiraSet = crearTile("MIRA", if (miraVisible) "ON" else "OFF") {
+            mostrarMira(!miraVisible)
+            marcar(tileMiraSet, miraVisible, if (miraVisible) "ON" else "OFF")
+        }
+        val tileDiseno = crearTile("DISEÑO", "#${mira.diseno + 1}") {
+            mira.diseno = (mira.diseno + 1) % 4
+            prefs.edit().putInt("mira_diseno", mira.diseno).apply()
+            mira.invalidate()
+            marcar(tileDiseno, miraVisible, "#${mira.diseno + 1}")
+        }
+        val tileColorMira = crearTile("COLOR", nombreColor()) {
+            mira.colorIndice = (mira.colorIndice + 1) % MiraView.COLORES_NOMBRES.size
+            prefs.edit().putInt("mira_color", mira.colorIndice).apply()
+            mira.invalidate()
+            marcar(tileColorMira, miraVisible, nombreColor())
+        }
+        tabMira.addView(crearFilaTiles(tileMiraSet, tileDiseno, tileColorMira))
+
+        val lblTamMira = TextView(this)
+        lblTamMira.text = "TAMAÑO MIRA (${prefs.getInt("mira_tam", 80)} dp)"
+        lblTamMira.textSize = 10f
+        lblTamMira.setTextColor(Color.WHITE)
+        lblTamMira.setPadding(dp(4), dp(8), dp(4), dp(2))
+        tabMira.addView(lblTamMira)
+
+        val seekMira = SeekBar(this)
+        seekMira.max = 120
+        seekMira.progress = (prefs.getInt("mira_tam", 80) - 24).coerceIn(0, 120)
+        seekMira.progressTintList = ColorStateList.valueOf(cian)
+        seekMira.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                val tam = progress + 24
+                prefs.edit().putInt("mira_tam", tam).apply()
+                lblTamMira.text = "TAMAÑO MIRA ($tam dp)"
+                aplicarTamanoMira()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        tabMira.addView(seekMira)
+        contenedor.addView(tabMira)
+
+        // --- Pestaña 2: MACRO ---
+        tabMacro = LinearLayout(this)
+        tabMacro.orientation = LinearLayout.VERTICAL
+        tabMacro.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+        seccionMacro = tabMacro
+
+        tileMacro = crearTile("MACRO", if (macroActiva) "ON" else "OFF") {
+            macroActiva = !macroActiva
+            mostrarBolitaMacro(macroActiva)
+            marcar(tileMacro, macroActiva, if (macroActiva) "ON" else "OFF")
+            actualizarBotonIndependienteBolita()
+        }
+        tileBolitaCtrl = crearTile("BOLITA", "OFF") {
+            if (!macroActiva) {
+                aviso("Activá MACRO primero")
+                return@crearTile
+            }
+            if (!macroVisible) {
+                mostrarBolitaMacro(true)
+                aplicarBloqueoMacro(false)
+            } else {
+                aplicarBloqueoMacro(!macroBloqueada)
+            }
+        }
+        val tileColorMacro = crearTile("COLOR", colorMacroActual().nombre) {
+            val siguiente = (prefs.getInt("macro_color", 0) + 1) % coloresMacro.size
+            prefs.edit().putInt("macro_color", siguiente).apply()
+            aplicarEstiloBolitaMacro()
+            marcar(tileColorMacro, macroActiva, colorMacroActual().nombre)
+        }
+        tabMacro.addView(crearFilaTiles(tileMacro, tileBolitaCtrl, tileColorMacro))
+        actualizarBotonIndependienteBolita()
+
+        val lblTamMacro = TextView(this)
+        lblTamMacro.text = "TAMAÑO BOLITA (${prefs.getInt("macro_tam", 72)} dp)"
+        lblTamMacro.textSize = 10f
+        lblTamMacro.setTextColor(Color.WHITE)
+        lblTamMacro.setPadding(dp(4), dp(8), dp(4), dp(2))
+        tabMacro.addView(lblTamMacro)
+
+        val seekMacro = SeekBar(this)
+        seekMacro.max = 220
+        seekMacro.progress = (prefs.getInt("macro_tam", 72) - 24).coerceIn(0, 220)
+        seekMacro.progressTintList = ColorStateList.valueOf(cian)
+        seekMacro.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                val tam = progress + 24
+                prefs.edit().putInt("macro_tam", tam).apply()
+                lblTamMacro.text = "TAMAÑO BOLITA ($tam dp)"
+                aplicarEstiloBolitaMacro()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        tabMacro.addView(seekMacro)
+        contenedor.addView(tabMacro)
+
+        // --- Pestaña 3: OPTIMIZAR ---
+        tabOptimizar = LinearLayout(this)
+        tabOptimizar.orientation = LinearLayout.VERTICAL
+        tabOptimizar.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+
+        val tileRam = crearTile("LIMPIAR RAM", "EJECUTAR") {
+            segundoPlano {
+                Herramientas.limpiarRam()
+                aviso("RAM optimizada")
+            }
+        }
+        tileDnd = crearTile("NO MOLESTAR", "OFF") {
+            val dnd = Herramientas.opciones.first { it.id == "dnd" }
+            val nuevo = tileDnd.estado.text.toString() != "ON"
+            segundoPlano {
+                Herramientas.poner(this, dnd, nuevo)
+                ui.post { marcar(tileDnd, nuevo, if (nuevo) "ON" else "OFF") }
+            }
+        }
+        tileTouch = crearTile("TOQUES", "OFF") {
+            val nuevo = tileTouch.estado.text.toString() != "ON"
+            segundoPlano {
+                Herramientas.poner(this, opTouch, nuevo)
+                ui.post { marcar(tileTouch, nuevo, if (nuevo) "ON" else "OFF") }
+            }
+        }
+        tabOptimizar.addView(crearFilaTiles(tileRam, tileDnd, tileTouch))
+        contenedor.addView(tabOptimizar)
+
+        // --- Pestaña 4: RÁPIDO ---
+        tabRapido = LinearLayout(this)
+        tabRapido.orientation = LinearLayout.VERTICAL
+        tabRapido.layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+
+        tilePerfil = crearTile("PERFIL", nombrePerfil()) {
+            val actual = Herramientas.juego(this)
+            val sig = if (actual == Herramientas.FF_MAX) Herramientas.FF_NORMAL else Herramientas.FF_MAX
+            Herramientas.guardarJuego(this, sig)
+            marcar(tilePerfil, true, nombrePerfil())
+            aviso("Perfil cambiado a ${nombrePerfil()}")
+        }
+        tilePing = crearTile("PING", "--") {
+            segundoPlano {
+                val p = medirPing()
+                if (p >= 0) ultimoPing = p
+                ui.post {
+                    tilePing.estado.text = if (ultimoPing >= 0) "${ultimoPing}ms" else "ERR"
+                }
+            }
+        }
+        tileHealth = crearTile("BATERÍA", "VER") { resumenBateria() }
+        tileGuide = crearTile("BRILLO AUTO", "OFF") {
+            val nuevo = tileGuide.estado.text.toString() != "ON"
+            segundoPlano {
+                Herramientas.sh(
+                    if (nuevo) "settings put system screen_brightness_mode 1"
+                    else "settings put system screen_brightness_mode 0"
+                )
+                ui.post { marcar(tileGuide, nuevo, if (nuevo) "ON" else "OFF") }
+            }
+        }
+        tabRapido.addView(crearFilaTiles(tilePerfil, tilePing, tileHealth, tileGuide))
+        contenedor.addView(tabRapido)
+
+        scroll.addView(contenedor)
+        panel.addView(scroll)
+
+        val anchoPanel = (dm.widthPixels * 0.9f).toInt().coerceAtLeast(dp(280))
+        pPanel = WindowManager.LayoutParams(
+            anchoPanel,
+            WRAP,
+            tipo,
+            banderas,
+            PixelFormat.TRANSLUCENT
+        )
+        pPanel.gravity = Gravity.CENTER
+        seleccionarPestana(0)
     }
 }

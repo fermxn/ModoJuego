@@ -80,6 +80,8 @@ class FloatingService : Service() {
     private lateinit var filaPing: FilaSwitch
     private lateinit var filaBateria: FilaSwitch
     private lateinit var filaBrillo: FilaSwitch
+    private lateinit var filaFreezeUdp: FilaSwitch
+    private lateinit var lblFreezeMs: TextView
 
     private lateinit var mira: MiraView
     private lateinit var bolitaMacro: View
@@ -114,8 +116,12 @@ class FloatingService : Service() {
     private var macroBloqueada = false
     private var hudActivo = false
     private var pantallaEstirada = false
+    private var freezeUdpActivo = false
     private var ciclo = 0
     private var ultimoPing = -1
+
+    // Aquí puedes dejar un comando shell propio si deseas dispararlo al alternar FREEZE (UDP)
+    private val comandoFreezeUdp: String = ""
 
     @Volatile
     private var corriendo = false
@@ -170,11 +176,11 @@ class FloatingService : Service() {
     override fun onDestroy() {
         corriendo = false
         hudActivo = false
-        try { if (panelAbierto) wm.removeView(panel) } catch (e: Throwable) { }
-        try { if (miraVisible) wm.removeView(mira) } catch (e: Throwable) { }
-        try { if (macroVisible) wm.removeView(bolitaMacro) } catch (e: Throwable) { }
-        try { wm.removeView(hud) } catch (e: Throwable) { }
-        try { wm.removeView(burbuja) } catch (e: Throwable) { }
+        try { if (panelAbierto) wm.removeView(panel) } catch (_: Throwable) { }
+        try { if (miraVisible) wm.removeView(mira) } catch (_: Throwable) { }
+        try { if (macroVisible) wm.removeView(bolitaMacro) } catch (_: Throwable) { }
+        try { wm.removeView(hud) } catch (_: Throwable) { }
+        try { wm.removeView(burbuja) } catch (_: Throwable) { }
         super.onDestroy()
     }
 
@@ -216,6 +222,37 @@ class FloatingService : Service() {
 
     private fun nombrePerfil(): String =
         if (Herramientas.juego(this) == Herramientas.FF_MAX) "MAX" else "FF"
+
+    private fun obtenerFreezeMs(): Int =
+        prefs.getInt("freeze_udp_ms", 1500).coerceIn(100, 10000)
+
+    private fun guardarFreezeMs(ms: Int) {
+        prefs.edit().putInt("freeze_udp_ms", ms.coerceIn(100, 10000)).apply()
+    }
+
+    private fun alternarFreezeUdp() {
+        freezeUdpActivo = !freezeUdpActivo
+        val ms = obtenerFreezeMs()
+        marcarFila(
+            filaFreezeUdp,
+            freezeUdpActivo,
+            if (freezeUdpActivo) "UDP ${ms}ms" else "OFF"
+        )
+        if (comandoFreezeUdp.isNotBlank()) {
+            segundoPlano {
+                Herramientas.sh(comandoFreezeUdp)
+                aviso(
+                    if (freezeUdpActivo) "FREEZE (UDP) activo (${ms}ms)"
+                    else "FREEZE (UDP) desactivado"
+                )
+            }
+        } else {
+            aviso(
+                if (freezeUdpActivo) "FREEZE (UDP) activo (${ms}ms)"
+                else "FREEZE (UDP) desactivado"
+            )
+        }
+    }
 
     @Suppress("DEPRECATION")
     private fun hzMaximo(): Float {
@@ -640,7 +677,7 @@ class FloatingService : Service() {
         panelAbierto = false
         try {
             wm.removeView(panel)
-        } catch (e: Throwable) { }
+        } catch (_: Throwable) { }
     }
 
     private fun seleccionarPestana(idx: Int) {
@@ -1071,15 +1108,41 @@ class FloatingService : Service() {
                 ui.post { marcarFila(filaBrillo, nuevo, if (nuevo) "ON" else "OFF") }
             }
         }
+
+        val msInicial = obtenerFreezeMs()
+        filaFreezeUdp = crearFila("FREEZE (UDP)", "OFF") { alternarFreezeUdp() }
         marcarFila(filaPerfil, true, nombrePerfil())
         marcarFila(filaPing, false, "--")
         marcarFila(filaBateria, false, "VER")
         marcarFila(filaBrillo, false, "OFF")
+        marcarFila(filaFreezeUdp, false, "OFF")
 
         tabRapido.addView(filaPerfil.vista)
         tabRapido.addView(filaPing.vista)
         tabRapido.addView(filaBateria.vista)
         tabRapido.addView(filaBrillo.vista)
+        tabRapido.addView(filaFreezeUdp.vista)
+
+        lblFreezeMs = crearSeccionTitulo("TIEMPO FREEZE UDP ($msInicial ms)")
+        tabRapido.addView(lblFreezeMs)
+
+        val seekFreeze = SeekBar(this)
+        seekFreeze.max = 9900
+        seekFreeze.progress = (msInicial - 100).coerceIn(0, 9900)
+        seekFreeze.progressTintList = ColorStateList.valueOf(cian)
+        seekFreeze.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                val ms = ((progress + 100) / 100) * 100
+                guardarFreezeMs(ms)
+                lblFreezeMs.text = "TIEMPO FREEZE UDP ($ms ms)"
+                if (freezeUdpActivo) {
+                    marcarFila(filaFreezeUdp, true, "UDP ${ms}ms")
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        tabRapido.addView(seekFreeze)
         contenedor.addView(tabRapido)
 
         scroll.addView(contenedor)
